@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="../common.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="../icons/on-32.png" alt="" width="20" height="20">
+    <strong>OpenTunnel</strong>
+    <button id="settings" class="icon-btn" title="Settings" aria-label="Settings">⚙</button>
+  </header>
+
+  <main>
+    <button id="power" class="power" aria-pressed="false">
+      <span class="ring"></span>
+      <span id="powerLabel">Connect</span>
+    </button>
+    <div id="status" class="status">Disconnected</div>
+    <div id="error" class="error" hidden></div>
+
+    <label class="field">
+      <span class="muted">Server</span>
+      <select id="server"></select>
+    </label>
+
+    <div class="segmented" role="radiogroup" aria-label="Routing mode">
+      <button data-mode="all" role="radio">All sites</button>
+      <button data-mode="smart" role="radio">Selected sites only</button>
+    </div>
+
+    <button id="toggleSite" class="btn site" hidden></button>
+
+    <div class="ip">
+      <span class="muted">Public IP</span>
+      <span id="ip">—</span>
+      <button id="checkIp" class="link">Check</button>
+    </div>
+  </main>
+
+  <div id="empty" class="empty" hidden>
+    <p>No servers configured yet.</p>
+    <button id="addServer" class="btn primary">Add a proxy server</button>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>OpenTunnel Settings</title>
+  <link rel="stylesheet" href="../common.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="wrap">
+    <h1><img src="../icons/on-48.png" alt="" width="28" height="28"> OpenTunnel Settings</h1>
+
+    <section>
+      <h2>Proxy servers</h2>
+      <p class="muted">Add the HTTP, HTTPS or SOCKS proxy servers you want to route traffic through. Credentials are stored locally in this browser only.</p>
+      <table id="servers">
+        <thead><tr><th>Name</th><th>Protocol</th><th>Address</th><th>Auth</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="noServers" class="muted" hidden>No servers yet.</p>
+
+      <form id="serverForm" autocomplete="off">
+        <h3 id="formTitle">Add server</h3>
+        <div class="grid">
+          <label>Name<input name="name" placeholder="My server" required></label>
+          <label>Protocol
+            <select name="scheme">
+              <option value="http">HTTP</option>
+              <option value="https">HTTPS</option>
+              <option value="socks5">SOCKS5</option>
+              <option value="socks4">SOCKS4</option>
+            </select>
+          </label>
+          <label>Host<input name="host" placeholder="proxy.example.com" required></label>
+          <label>Port<input name="port" type="number" min="1" max="65535" placeholder="8080" required></label>
+          <label>Username <span class="muted">(optional)</span><input name="username"></label>
+          <label>Password <span class="muted">(optional)</span><input name="password" type="password"></label>
+        </div>
+        <div id="formErrors" class="error"></div>
+        <div class="row">
+          <button class="btn primary" type="submit" id="saveBtn">Add server</button>
+          <button class="btn" type="button" id="cancelEdit" hidden>Cancel</button>
+          <span class="spacer"></span>
+          <button class="btn" type="button" id="importBtn">Import JSON</button>
+          <button class="btn" type="button" id="exportBtn">Export JSON</button>
+          <input type="file" id="importFile" accept="application/json" hidden>
+        </div>
+      </form>
+    </section>
+
+    <section>
+      <h2>Selected sites <span class="muted">(used in “Selected sites only” mode)</span></h2>
+      <p class="muted">One domain per line. Subdomains are included automatically (example.com also covers www.example.com).</p>
+      <textarea id="smartDomains" rows="6" placeholder="example.com"></textarea>
+    </section>
+
+    <section>
+      <h2>Never proxy</h2>
+      <p class="muted">Hosts that always connect directly. Wildcards like *.local are allowed; &lt;local&gt; matches plain hostnames.</p>
+      <textarea id="bypassList" rows="4"></textarea>
+    </section>
+
+    <div class="row">
+      <button class="btn primary" id="saveLists">Save site lists</button>
+      <span id="saved" class="muted" hidden>Saved ✓</span>
+    </div>
+  </div>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

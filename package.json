@@ -1,0 +1,12 @@
+{
+  "name": "opentunnel-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chrome extension: one-click proxy switcher with smart per-site routing",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/"
+  },
+  "license": "MIT"
+}
