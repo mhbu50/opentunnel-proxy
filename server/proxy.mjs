@@ -1,0 +1,137 @@
+// OpenTunnel proxy server: HTTP forward proxy (CONNECT + plain HTTP) with Basic auth.
+// No dependencies. Config via env:
+//   PROXY_PORT (default 8899), PROXY_HOST (default 0.0.0.0)
+//   PROXY_USER, PROXY_PASS (required)
+//   SELF_IPS (comma list of this server's public IPs, blocked as destinations)
+//   TLS_CERT, TLS_KEY (optional: serve as an HTTPS proxy)
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import dns from 'node:dns/promises';
+import { readFileSync } from 'node:fs';
+import { timingSafeEqual } from 'node:crypto';
+
+const PORT = Number(process.env.PROXY_PORT || 8899);
+const HOST = process.env.PROXY_HOST || '0.0.0.0';
+const USER = process.env.PROXY_USER, PASS = process.env.PROXY_PASS;
+if (!USER || !PASS || PASS.length < 12) {
+  console.error('PROXY_USER and PROXY_PASS (12+ chars) must be set');
+  process.exit(1);
+}
+// Public IPs of this machine: also blocked, so clients can't reach services on it.
+const SELF_IPS = new Set((process.env.SELF_IPS || '').split(',').map(s => s.trim()).filter(Boolean));
+const EXPECTED = Buffer.from('Basic ' + Buffer.from(`${USER}:${PASS}`).toString('base64'));
+
+// ---- brute-force protection: 10 failures in 10 min -> 15 min ban per IP
+const failures = new Map();
+function banned(ip) {
+  const f = failures.get(ip);
+  return f && f.until > Date.now();
+}
+function recordFailure(ip) {
+  const now = Date.now();
+  const f = failures.get(ip) || { count: 0, first: now, until: 0 };
+  if (now - f.first > 600_000) Object.assign(f, { count: 0, first: now });
+  if (++f.count >= 10) { f.until = now + 900_000; console.warn(`banned ${ip} for 15 min`); }
+  failures.set(ip, f);
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, f] of failures) if (f.until < now && now - f.first > 600_000) failures.delete(ip);
+}, 60_000).unref();
+
+function authorized(req) {
+  const h = Buffer.from(req.headers['proxy-authorization'] || '');
+  return h.length === EXPECTED.length && timingSafeEqual(h, EXPECTED);
+}
+
+// ---- block internal destinations (SSRF protection)
+function isPrivate(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+      a >= 224 || SELF_IPS.has(ip);
+  }
+  const v = ip.toLowerCase();
+  if (v.startsWith('::ffff:')) return isPrivate(v.slice(7));
+  return v === '::' || v === '::1' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80') || v.startsWith('ff');
+}
+async function resolvePublic(host) {
+  const h = host.replace(/^\[|\]$/g, '');
+  const { address } = net.isIP(h) ? { address: h } : await dns.lookup(h);
+  if (isPrivate(address)) throw Object.assign(new Error('destination not allowed'), { status: 403 });
+  return address; // connect to the checked IP to prevent DNS-rebinding
+}
+
+function deny(res, status, msg, extra = {}) {
+  res.writeHead(status, { 'Content-Type': 'text/plain', Connection: 'close', ...extra });
+  res.end(msg + '\n');
+}
+function denySocket(sock, status, msg, extra = '') {
+  sock.end(`HTTP/1.1 ${status} ${msg}\r\n${extra}Connection: close\r\nContent-Length: 0\r\n\r\n`);
+}
+const AUTH_HDR = 'Proxy-Authenticate: Basic realm="OpenTunnel"\r\n';
+
+function gate(req, ip) {
+  if (banned(ip)) return [429, 'Too Many Requests'];
+  if (!authorized(req)) {
+    if (req.headers['proxy-authorization']) recordFailure(ip);
+    return [407, 'Proxy Authentication Required'];
+  }
+  return null;
+}
+
+const handler = async (req, res) => {
+  const ip = req.socket.remoteAddress;
+  const g = gate(req, ip);
+  if (g) return deny(res, g[0], g[1], g[0] === 407 ? { 'Proxy-Authenticate': 'Basic realm="OpenTunnel"' } : {});
+  let url;
+  try { url = new URL(req.url); } catch { return deny(res, 400, 'Bad Request'); }
+  if (url.protocol !== 'http:') return deny(res, 400, 'Only http:// URLs (use CONNECT for https)');
+  try {
+    const addr = await resolvePublic(url.hostname);
+    const headers = { ...req.headers };
+    for (const h of ['proxy-authorization', 'proxy-connection', 'connection', 'keep-alive']) delete headers[h];
+    const up = http.request({
+      host: addr, port: url.port || 80, method: req.method, path: url.pathname + url.search,
+      headers, servername: url.hostname, timeout: 30_000,
+    }, upRes => { res.writeHead(upRes.statusCode, upRes.headers); upRes.pipe(res); });
+    up.on('timeout', () => up.destroy(new Error('timeout')));
+    up.on('error', e => res.headersSent ? res.destroy() : deny(res, 502, 'Bad Gateway: ' + e.message));
+    req.pipe(up);
+  } catch (e) {
+    deny(res, e.status || 502, e.message);
+  }
+};
+
+const onConnect = async (req, client, head) => {
+  const ip = client.remoteAddress;
+  client.on('error', () => {});
+  const g = gate(req, ip);
+  if (g) return denySocket(client, g[0], g[1], g[0] === 407 ? AUTH_HDR : '');
+  const m = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(req.url || '');
+  if (!m) return denySocket(client, 400, 'Bad Request');
+  try {
+    const addr = await resolvePublic(m[1]);
+    const up = net.connect({ host: addr, port: Number(m[2]) }, () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head?.length) up.write(head);
+      up.pipe(client); client.pipe(up);
+    });
+    up.setTimeout(300_000, () => up.destroy());
+    up.on('error', () => (client.writable ? denySocket(client, 502, 'Bad Gateway') : client.destroy()));
+    client.on('close', () => up.destroy());
+  } catch (e) {
+    denySocket(client, e.status || 502, e.status === 403 ? 'Forbidden' : 'Bad Gateway');
+  }
+};
+
+const tls = process.env.TLS_CERT && process.env.TLS_KEY;
+const server = tls
+  ? https.createServer({ cert: readFileSync(process.env.TLS_CERT), key: readFileSync(process.env.TLS_KEY) }, handler)
+  : http.createServer(handler);
+server.on('connect', onConnect);
+server.on('clientError', (_e, sock) => sock.destroy());
+server.headersTimeout = 20_000;
+server.listen(PORT, HOST, () => console.log(`OpenTunnel ${tls ? 'HTTPS' : 'HTTP'} proxy listening on ${HOST}:${PORT}`));
