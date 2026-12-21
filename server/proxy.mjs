@@ -3,6 +3,7 @@
 //   PROXY_PORT (default 8899), PROXY_HOST (default 0.0.0.0)
 //   PROXY_USER, PROXY_PASS (required)
 //   SELF_IPS (comma list of this server's public IPs, blocked as destinations)
+//   ALLOW_IPS (comma list of IPs/IPv4 CIDRs that may use the proxy without a password)
 //   LOG_REQUESTS=1 (log each request's client, destination and result)
 //   TLS_CERT, TLS_KEY (optional: serve as an HTTPS proxy)
 import http from 'node:http';
@@ -21,6 +22,19 @@ if (!USER || !PASS || PASS.length < 12) {
 }
 // Public IPs of this machine: also blocked, so clients can't reach services on it.
 const SELF_IPS = new Set((process.env.SELF_IPS || '').split(',').map(s => s.trim()).filter(Boolean));
+// Trusted client IPs: no password needed. Entries: exact IP or IPv4 CIDR (e.g. 188.248.0.0/16).
+const ALLOW = (process.env.ALLOW_IPS || '').split(',').map(s => s.trim()).filter(Boolean);
+const ip4 = a => a.split('.').reduce((n, o) => (n << 8) + Number(o), 0) >>> 0;
+function trusted(ip) {
+  const a = ip.replace(/^::ffff:/, '');
+  return ALLOW.some(e => {
+    if (!e.includes('/')) return e === a;
+    const [base, bits] = e.split('/');
+    if (!net.isIPv4(a) || !net.isIPv4(base)) return false;
+    const mask = Number(bits) === 0 ? 0 : (~0 << (32 - Number(bits))) >>> 0;
+    return (ip4(a) & mask) === (ip4(base) & mask);
+  });
+}
 const LOG = process.env.LOG_REQUESTS === '1';
 const log = (...a) => LOG && console.log(...a);
 const EXPECTED = Buffer.from('Basic ' + Buffer.from(`${USER}:${PASS}`).toString('base64'));
@@ -79,6 +93,7 @@ function denySocket(sock, status, msg, extra = '') {
 const AUTH_HDR = 'Proxy-Authenticate: Basic realm="OpenTunnel"\r\n';
 
 function gate(req, ip) {
+  if (trusted(ip)) return null;
   if (!authorized(req)) {
     if (banned(ip)) return [429, 'Too Many Requests'];
     if (req.headers['proxy-authorization']) recordFailure(ip);

@@ -61,6 +61,7 @@ PROXY_PORT=8899
 PROXY_USER=tunnel
 PROXY_PASS=<long random password>
 SELF_IPS=<this server's public IP>
+ALLOW_IPS=<your home IP>          # optional: these IPs need no password
 EOT
 chmod 600 ~/.config/opentunnel-proxy/env
 ln -s "$PWD/server/opentunnel-proxy.service" ~/.config/systemd/user/
