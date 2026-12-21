@@ -3,6 +3,7 @@
 //   PROXY_PORT (default 8899), PROXY_HOST (default 0.0.0.0)
 //   PROXY_USER, PROXY_PASS (required)
 //   SELF_IPS (comma list of this server's public IPs, blocked as destinations)
+//   LOG_REQUESTS=1 (log each request's client, destination and result)
 //   TLS_CERT, TLS_KEY (optional: serve as an HTTPS proxy)
 import http from 'node:http';
 import https from 'node:https';
@@ -20,9 +21,13 @@ if (!USER || !PASS || PASS.length < 12) {
 }
 // Public IPs of this machine: also blocked, so clients can't reach services on it.
 const SELF_IPS = new Set((process.env.SELF_IPS || '').split(',').map(s => s.trim()).filter(Boolean));
+const LOG = process.env.LOG_REQUESTS === '1';
+const log = (...a) => LOG && console.log(...a);
 const EXPECTED = Buffer.from('Basic ' + Buffer.from(`${USER}:${PASS}`).toString('base64'));
 
-// ---- brute-force protection: 10 failures in 10 min -> 15 min ban per IP
+// ---- brute-force protection: 50 failures in 10 min -> 15 min ban per IP.
+// Browsers open many connections at once, so a stale password fails many times quickly;
+// the threshold is high and a correct login clears the record.
 const failures = new Map();
 function banned(ip) {
   const f = failures.get(ip);
@@ -32,7 +37,7 @@ function recordFailure(ip) {
   const now = Date.now();
   const f = failures.get(ip) || { count: 0, first: now, until: 0 };
   if (now - f.first > 600_000) Object.assign(f, { count: 0, first: now });
-  if (++f.count >= 10) { f.until = now + 900_000; console.warn(`banned ${ip} for 15 min`); }
+  if (++f.count >= 50) { f.until = now + 900_000; console.warn(`banned ${ip} for 15 min`); }
   failures.set(ip, f);
 }
 setInterval(() => {
@@ -74,17 +79,19 @@ function denySocket(sock, status, msg, extra = '') {
 const AUTH_HDR = 'Proxy-Authenticate: Basic realm="OpenTunnel"\r\n';
 
 function gate(req, ip) {
-  if (banned(ip)) return [429, 'Too Many Requests'];
   if (!authorized(req)) {
+    if (banned(ip)) return [429, 'Too Many Requests'];
     if (req.headers['proxy-authorization']) recordFailure(ip);
     return [407, 'Proxy Authentication Required'];
   }
+  failures.delete(ip); // the right password always works, even from a banned IP
   return null;
 }
 
 const handler = async (req, res) => {
   const ip = req.socket.remoteAddress;
   const g = gate(req, ip);
+  log(`${ip} ${req.method} ${req.url} -> ${g ? g[0] : 'ok'}`);
   if (g) return deny(res, g[0], g[1], g[0] === 407 ? { 'Proxy-Authenticate': 'Basic realm="OpenTunnel"' } : {});
   let url;
   try { url = new URL(req.url); } catch { return deny(res, 400, 'Bad Request'); }
@@ -109,6 +116,7 @@ const onConnect = async (req, client, head) => {
   const ip = client.remoteAddress;
   client.on('error', () => {});
   const g = gate(req, ip);
+  log(`${ip} CONNECT ${req.url} -> ${g ? g[0] : 'ok'}`);
   if (g) return denySocket(client, g[0], g[1], g[0] === 407 ? AUTH_HDR : '');
   const m = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(req.url || '');
   if (!m) return denySocket(client, 400, 'Bad Request');
@@ -123,6 +131,7 @@ const onConnect = async (req, client, head) => {
     up.on('error', () => (client.writable ? denySocket(client, 502, 'Bad Gateway') : client.destroy()));
     client.on('close', () => up.destroy());
   } catch (e) {
+    log(`${ip} CONNECT ${req.url} failed: ${e.message}`);
     denySocket(client, e.status || 502, e.status === 403 ? 'Forbidden' : 'Bad Gateway');
   }
 };
