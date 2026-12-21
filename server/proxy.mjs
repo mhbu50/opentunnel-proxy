@@ -10,7 +10,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import dns from 'node:dns/promises';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 
 const PORT = Number(process.env.PROXY_PORT || 8899);
@@ -176,6 +176,22 @@ const server = tls
   ? https.createServer({ cert: readFileSync(process.env.TLS_CERT), key: readFileSync(process.env.TLS_KEY) }, handler)
   : http.createServer(handler);
 server.on('connect', onConnect);
+
+// Reload the certificate when the files change (e.g. after a Let's Encrypt renewal), no restart needed.
+if (tls) {
+  let lastMtime = 0;
+  setInterval(() => {
+    try {
+      const m = statSync(process.env.TLS_CERT).mtimeMs;
+      if (lastMtime && m !== lastMtime) {
+        server.setSecureContext({ cert: readFileSync(process.env.TLS_CERT), key: readFileSync(process.env.TLS_KEY) });
+        console.log('TLS certificate reloaded');
+      }
+      lastMtime = m;
+    } catch (e) { console.warn('TLS reload failed:', e.message); }
+  }, 3_600_000).unref();
+  lastMtime = statSync(process.env.TLS_CERT).mtimeMs;
+}
 server.on('clientError', (_e, sock) => sock.destroy());
 server.headersTimeout = 20_000;
 server.listen(PORT, HOST, () => console.log(`OpenTunnel ${tls ? 'HTTPS' : 'HTTP'} proxy listening on ${HOST}:${PORT}`));
