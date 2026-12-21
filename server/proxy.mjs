@@ -76,11 +76,30 @@ function isPrivate(ip) {
   if (v.startsWith('::ffff:')) return isPrivate(v.slice(7));
   return v === '::' || v === '::1' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80') || v.startsWith('ff');
 }
-async function resolvePublic(host) {
+// Resolve to ALL addresses (IPv4 first, since many servers have no IPv6 route) and reject
+// the request if any is internal. Callers connect to the checked IPs (no DNS-rebinding).
+async function resolveAllPublic(host) {
   const h = host.replace(/^\[|\]$/g, '');
-  const { address } = net.isIP(h) ? { address: h } : await dns.lookup(h);
-  if (isPrivate(address)) throw Object.assign(new Error('destination not allowed'), { status: 403 });
-  return address; // connect to the checked IP to prevent DNS-rebinding
+  const list = net.isIP(h) ? [{ address: h, family: net.isIP(h) }] : await dns.lookup(h, { all: true });
+  if (!list.length) throw Object.assign(new Error('no address'), { status: 502 });
+  if (list.some(a => isPrivate(a.address))) throw Object.assign(new Error('destination not allowed'), { status: 403 });
+  return list.sort((a, b) => a.family - b.family).map(a => a.address);
+}
+async function resolvePublic(host) { return (await resolveAllPublic(host))[0]; }
+
+// Try each address in turn until one connects.
+function connectAny(addrs, port, timeout = 10_000) {
+  return new Promise((resolve, reject) => {
+    let i = 0, lastErr;
+    const next = () => {
+      if (i >= addrs.length) return reject(lastErr || new Error('connect failed'));
+      const s = net.connect({ host: addrs[i++], port, timeout });
+      s.once('connect', () => { s.setTimeout(0); s.removeAllListeners('error'); resolve(s); });
+      s.once('timeout', () => s.destroy(new Error('connect timeout')));
+      s.once('error', e => { lastErr = e; s.destroy(); next(); });
+    };
+    next();
+  });
 }
 
 function deny(res, status, msg, extra = {}) {
@@ -136,17 +155,18 @@ const onConnect = async (req, client, head) => {
   const m = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(req.url || '');
   if (!m) return denySocket(client, 400, 'Bad Request');
   try {
-    const addr = await resolvePublic(m[1]);
-    const up = net.connect({ host: addr, port: Number(m[2]) }, () => {
-      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-      if (head?.length) up.write(head);
-      up.pipe(client); client.pipe(up);
-    });
+    const addrs = await resolveAllPublic(m[1]);
+    const up = await connectAny(addrs, Number(m[2]));
+    if (client.destroyed) return up.destroy();
+    client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (head?.length) up.write(head);
+    up.pipe(client); client.pipe(up);
     up.setTimeout(300_000, () => up.destroy());
-    up.on('error', () => (client.writable ? denySocket(client, 502, 'Bad Gateway') : client.destroy()));
+    up.on('error', () => client.destroy());
     client.on('close', () => up.destroy());
   } catch (e) {
     log(`${ip} CONNECT ${req.url} failed: ${e.message}`);
+    if (!LOG) console.warn(`CONNECT ${req.url} failed: ${e.message}`);
     denySocket(client, e.status || 502, e.status === 403 ? 'Forbidden' : 'Bad Gateway');
   }
 };
